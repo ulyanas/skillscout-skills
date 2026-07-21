@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 const REMOTE_DIRECTORY_URL = "https://skillscout.sh/data/official-skills-universal.json";
 const DEFAULT_LIMIT = 5;
-const MAX_LIMIT = 20;
+const MAX_LIMIT = 1000;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -19,13 +19,15 @@ if (!args.query && !args.owner && !args.domain) {
 
 const directory = await loadDirectory(args);
 const index = buildSearchIndex(directory);
-const results = search(index, args);
+const results = args.all ? listAllMatchingSkills(directory, args) : search(index, args);
 
 if (args.json) {
   console.log(JSON.stringify({
     query: args.query,
     owner: args.owner,
     domain: args.domain,
+    mode: args.all ? "all" : "search",
+    dataSource: directory.__skillscoutSource || {},
     generatedAt: directory.generatedAt || directory.enrichedAt || "",
     stats: directory.stats || {},
     results
@@ -42,7 +44,8 @@ function parseArgs(rawArgs) {
     limit: DEFAULT_LIMIT,
     dataPath: process.env.SKILLSCOUT_OFFICIAL_DATA || "",
     json: false,
-    source: "auto"
+    source: "auto",
+    all: false
   };
 
   for (let index = 0; index < rawArgs.length; index += 1) {
@@ -60,6 +63,8 @@ function parseArgs(rawArgs) {
       parsed.source = "remote";
     } else if (arg === "--json") {
       parsed.json = true;
+    } else if (arg === "--all") {
+      parsed.all = true;
     } else if (arg === "--help" || arg === "-h") {
       printUsage();
       process.exit(0);
@@ -92,7 +97,12 @@ async function loadDirectory(args) {
     for (const candidatePath of candidatePaths) {
       try {
         const text = await fs.readFile(candidatePath, "utf8");
-        return JSON.parse(text);
+        const directory = JSON.parse(text);
+        if (!isUniversalDirectory(directory)) {
+          continue;
+        }
+        attachDirectorySource(directory, { type: "file", path: candidatePath });
+        return directory;
       } catch {
         // Try the next source.
       }
@@ -108,7 +118,28 @@ async function loadDirectory(args) {
   if (!response.ok) {
     throw new Error(`Skillscout directory fetch failed: ${response.status}`);
   }
-  return response.json();
+  const directory = await response.json();
+  if (!isUniversalDirectory(directory)) {
+    throw new Error("Skillscout directory response has an unsupported schema.");
+  }
+  attachDirectorySource(directory, { type: "remote", url: REMOTE_DIRECTORY_URL });
+  return directory;
+}
+
+function isUniversalDirectory(directory) {
+  return Boolean(
+    directory &&
+      Array.isArray(directory.officialOwners) &&
+      Array.isArray(directory.officialRepos) &&
+      Array.isArray(directory.officialSkills)
+  );
+}
+
+function attachDirectorySource(directory, source) {
+  Object.defineProperty(directory, "__skillscoutSource", {
+    value: source,
+    enumerable: false
+  });
 }
 
 function buildSearchIndex(directory) {
@@ -301,6 +332,61 @@ function search(rows, args) {
   return results;
 }
 
+function listAllMatchingSkills(directory, args) {
+  const ownersByKey = new Map((directory.officialOwners || []).map((owner) => [owner.ownerKey, owner]));
+  const reposByKey = new Map((directory.officialRepos || []).map((repo) => [repo.repoKey, repo]));
+  const ownerKeys = findMatchingOwnerKeys(directory, args);
+  const results = [];
+
+  for (const skill of directory.officialSkills || []) {
+    if (!ownerKeys.has(skill.ownerKey)) {
+      continue;
+    }
+    const owner = ownersByKey.get(skill.ownerKey) || {};
+    const repo = reposByKey.get(skill.repoKey) || {};
+    const row = buildSkillRow(skill, repo, owner);
+    results.push(formatResult(row, null, tokenize(args.query || args.owner || args.domain)));
+  }
+
+  return results.sort((left, right) => {
+    return String(left.ownerKey || "").localeCompare(String(right.ownerKey || "")) ||
+      String(left.repo || "").localeCompare(String(right.repo || "")) ||
+      String(left.skill || "").localeCompare(String(right.skill || ""));
+  });
+}
+
+function findMatchingOwnerKeys(directory, args) {
+  const ownerQuery = normalizeText(args.owner);
+  const query = normalizeText(args.query);
+  const domain = normalizeHostname(args.domain);
+  const ownerKeys = new Set();
+
+  for (const owner of directory.officialOwners || []) {
+    const names = [
+      owner.ownerKey,
+      owner.displayName,
+      ...(owner.normalizedNames || []),
+      ...(owner.sourceOwnerKeys || [])
+    ].map(normalizeText).filter(Boolean);
+    const hosts = (owner.websiteHosts || []).map(normalizeHostname);
+    const websiteHost = normalizeHostname(owner.website);
+
+    if (ownerQuery && names.some((name) => name === ownerQuery || name.includes(ownerQuery))) {
+      ownerKeys.add(owner.ownerKey);
+      continue;
+    }
+    if (query && names.some((name) => name === query || name.includes(query))) {
+      ownerKeys.add(owner.ownerKey);
+      continue;
+    }
+    if (domain && (hosts.includes(domain) || websiteHost === domain)) {
+      ownerKeys.add(owner.ownerKey);
+    }
+  }
+
+  return ownerKeys;
+}
+
 function scoreRow(row, context) {
   const searchText = normalizeText(expandQuery(row.text));
   const ownerText = normalizeText([
@@ -379,6 +465,8 @@ function printResults(results, directory, args) {
     .filter(Boolean)
     .join(" ");
   console.log(`Skillscout official skills search: ${label}`);
+  console.log(`Mode: ${args.all ? "all matching skills" : "ranked search"}`);
+  console.log(`Data source: ${formatDataSource(directory.__skillscoutSource)}`);
   console.log(`Directory generated: ${directory.generatedAt || directory.enrichedAt || "unknown"}`);
   console.log(`Official matches: ${results.length}`);
   console.log("");
@@ -389,7 +477,8 @@ function printResults(results, directory, args) {
   }
 
   results.forEach((result, index) => {
-    console.log(`${index + 1}. ${result.name} (${result.type}, score ${result.score})`);
+    const scoreLabel = Number.isFinite(result.score) ? `, score ${result.score}` : "";
+    console.log(`${index + 1}. ${result.name} (${result.type}${scoreLabel})`);
     console.log(`   Owner: ${result.owner} (${result.ownerKey})`);
     if (result.repo) console.log(`   Repo: ${result.repo}`);
     if (result.skill) console.log(`   Skill: ${result.skill}`);
@@ -400,6 +489,16 @@ function printResults(results, directory, args) {
     console.log(`   Quality: confidence ${result.confidence}, GitHub verified ${result.githubVerified ? "yes" : "unknown"}, installs ${formatCount(result.installs)}, stars ${formatCount(result.stars)}`);
     console.log("");
   });
+}
+
+function formatDataSource(source = {}) {
+  if (source.type === "file") {
+    return source.path || "local file";
+  }
+  if (source.type === "remote") {
+    return source.url || REMOTE_DIRECTORY_URL;
+  }
+  return "unknown";
 }
 
 function pickBestRepo(repos) {
@@ -501,17 +600,19 @@ function formatCount(value) {
 
 function printUsage() {
   console.log(`Usage:
-  node scripts/search_skillscout_official.mjs "query" [--owner owner] [--domain example.com] [--limit 5] [--json]
+  node scripts/search_skillscout_official.mjs "query" [--owner owner] [--domain example.com] [--limit 5] [--all] [--json]
 
 Examples:
   node scripts/search_skillscout_official.mjs "grafana dashboards"
   node scripts/search_skillscout_official.mjs "claude api" --owner anthropics
+  node scripts/search_skillscout_official.mjs "grafana" --owner grafana --all --json
   node scripts/search_skillscout_official.mjs --domain firebase.google.com --limit 3
 
 Options:
   --owner   Prefer a GitHub owner or vendor name.
   --domain  Prefer an official website host.
-  --limit   Return 1-20 results.
+  --limit   Return 1-1000 ranked results.
+  --all     Return every skill for matching owners. Best with --owner or --domain.
   --data    Read a specific Skillscout official JSON file.
   --remote  Fetch https://skillscout.sh/data/official-skills-universal.json.
   --json    Print machine-readable output.`);

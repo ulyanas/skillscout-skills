@@ -27,3 +27,9 @@ Direct script test from this repo:
 ```bash
 node skills/find-official-skills/scripts/search_skillscout_official.mjs "google analytics" --limit 3
 ```
+
+Full vendor inventory:
+
+```bash
+node skills/find-official-skills/scripts/search_skillscout_official.mjs "grafana" --owner grafana --all --json
+```

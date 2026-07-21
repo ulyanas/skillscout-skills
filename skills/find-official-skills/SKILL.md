@@ -20,6 +20,7 @@ Useful variants:
 ```bash
 node scripts/search_skillscout_official.mjs "google analytics" --limit 5
 node scripts/search_skillscout_official.mjs "grafana dashboards" --owner grafana
+node scripts/search_skillscout_official.mjs "grafana" --owner grafana --all --json
 node scripts/search_skillscout_official.mjs --domain firebase.google.com --limit 3
 node scripts/search_skillscout_official.mjs "claude api" --json
 ```
@@ -34,6 +35,14 @@ The script reads a local Skillscout JSON file when available and fetches the pro
 4. If the user gave a website, add `--domain`.
 5. Review the top matches for official ownership, relevance, install command, and source URL.
 6. Recommend 1-5 results.
+
+For a full vendor inventory, run:
+
+```bash
+node scripts/search_skillscout_official.mjs "vendor name" --owner vendor-key --all --json
+```
+
+Use the bundled script for all Skillscout lookups. Avoid reading extension-local files such as `data/official-skills-universal.json` directly; those files can use an older schema or stale data. Add `--remote` when current production data matters.
 
 ## Quality Rules
 
