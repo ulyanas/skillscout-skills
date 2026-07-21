@@ -11,7 +11,7 @@ Searches the Skillscout official skills database and returns verified vendor-own
 Install:
 
 ```bash
-npx skills add ulyanas/skillscout-skills@find-official-skills -g -y
+npx skills add ulyanas/skillscout-skills@find-official-skills -y
 ```
 
 Example use after installation:
